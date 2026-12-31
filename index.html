@@ -506,9 +506,10 @@ body.dashboard-active .card{border-radius:0;max-width:100%;box-shadow:none;backg
         scrolling="no">
       </iframe>
      <!-- Payment pending banner -->
-      <div id="payPendingBanner" style="display:none;margin:10px 14px 0;border-radius:14px;padding:14px 16px;align-items:center;justify-content:space-between;background:#f4b8a0;">
-        <div style="font-size:13px;font-weight:900;letter-spacing:0.3px;color:#7c1f00;" id="ppbText">MONTHLY PAYMENT: PENDING</div>
+      <div id="payPendingBanner" style="display:none;margin:10px 14px 0;border-radius:14px;padding:14px 16px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#f4b8a0;">
+        <div style="font-size:13px;font-weight:900;letter-spacing:0.3px;color:#7c1f00;cursor:pointer;flex:1;" id="ppbText" onclick="toggleDueList()">MONTHLY PAYMENT: PENDING</div>
         <button id="ppbPayBtn" style="background:linear-gradient(180deg,#f5b931,#c8820a);color:#fff;border:none;border-radius:8px;padding:9px 18px;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;" onclick="switchTab('payment');goToPayment(false)">PAY NOW</button>
+        <div id="ppbList" style="display:none;width:100%;margin-top:10px;font-size:13px;font-weight:700;color:#3f1d0b;"></div>
       </div>
 
       <!-- Loading -->
@@ -1167,6 +1168,63 @@ function _loanDueNow(){
   const n=new Date(), ym=n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0');
   return !(_session.loanStart && _session.loanStart>ym);
 }
+// ── Dues: everything owed up to this month, less everything paid ──
+function _ym(date){
+  if(!date)return '';
+  if(date.includes('-')){const p=date.split('-');return p[0]+'-'+p[1].padStart(2,'0');}
+  const p=date.split('/');return p[2]+'-'+p[1].padStart(2,'0');
+}
+function _monthsBetween(from,to){
+  const out=[];let [y,m]=from.split('-').map(Number);
+  while(y+'-'+String(m).padStart(2,'0')<=to){out.push(y+'-'+String(m).padStart(2,'0'));if(++m>12){m=1;y++;}}
+  return out;
+}
+// Money paid covers the oldest month first; returns the months still short
+function _shortMonths(months,monthly,paid){
+  return months.map(ym=>{const used=Math.min(monthly,paid);paid-=used;return{ym,due:monthly-used};}).filter(x=>x.due>0);
+}
+function _calcDues(txns){
+  const n=new Date(),now=n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0');
+  const num=v=>parseFloat(v)||0, list=[];
+  const sub=((_memberDefaults[_session.member]||{}).subscription)||1000;
+  const sav=(txns||[]).filter(t=>num(t.savings)>0&&_ym(t.date));
+  let from=sav.map(t=>_ym(t.date)).sort()[0]||now;
+  if(from<'2020-09')from='2020-09';
+  _shortMonths(_monthsBetween(from,now),sub,sav.reduce((a,t)=>a+num(t.savings),0))
+    .forEach(x=>list.push({ym:x.ym,due:x.due,what:'Savings'}));
+  const L=_session.loan;
+  if(L&&_loanDueNow()&&L.emi>0){
+    const start=_session.loanStart||now;   // no START month known: check this month only
+    let months=_monthsBetween(start,now);
+    if(L.total>0)months=months.slice(0,L.total);
+    const paid=(txns||[]).filter(t=>_ym(t.date)>=start||(L.id&&String(t.loanId).trim()===L.id))
+      .reduce((a,t)=>a+num(t.repay),0);
+    _shortMonths(months,L.emi,paid).forEach(x=>list.push({ym:x.ym,due:x.due,what:'Loan'}));
+  }
+  list.sort((a,b)=>a.ym.localeCompare(b.ym));
+  return {list,total:list.reduce((a,x)=>a+x.due,0),behind:list.some(x=>x.ym<now)};
+}
+function toggleDueList(){
+  const el=document.getElementById('ppbList');
+  if(el&&el.innerHTML)el.style.display=el.style.display==='none'?'block':'none';
+}
+function _showDues(txns){
+  const banner=document.getElementById('payPendingBanner'),text=document.getElementById('ppbText'),
+        btn=document.getElementById('ppbPayBtn'),list=document.getElementById('ppbList');
+  if(!banner)return;
+  const d=_calcDues(txns), money=v=>'₹'+Number(v).toLocaleString('en-IN');
+  const look=!d.total?['#EFF6EC','#065f46','✅ ALL PAYMENTS UP TO DATE']
+    :d.behind?['#fecaca','#991b1b','OVERDUE: '+money(d.total)+' ▾']
+    :['#fed7aa','#9a3412','THIS MONTH DUE: '+money(d.total)+' ▾'];
+  banner.style.display='flex';banner.style.background=look[0];
+  text.style.color=look[1];text.textContent=look[2];
+  btn.style.display=d.total?'block':'none';
+  list.style.display='none';
+  list.innerHTML=d.total?d.list.map(x=>{const p=x.ym.split('-');
+    const label=new Date(p[0],p[1]-1,1).toLocaleDateString('en-IN',{month:'short',year:'numeric'});
+    return '<div style="display:flex;justify-content:space-between;padding:4px 0;border-top:1px solid rgba(0,0,0,.08);"><span>'+label+' · '+x.what+'</span><span>'+money(x.due)+'</span></div>';
+  }).join('')+'<div style="font-size:11px;font-weight:600;margin-top:6px;">Payments waiting for approval are not counted yet.</div>':'';
+}
 function _checkPaymentPending(txns){
   const now=new Date(),yr=now.getFullYear(),mo=now.getMonth()+1;
   const isThisMonth=t=>{
@@ -1179,25 +1237,9 @@ function _checkPaymentPending(txns){
   const savingsPaid=(txns||[]).some(t=>isThisMonth(t)&&(parseFloat(t.savings)||0)>0);
   const emergencyPaid=(txns||[]).some(t=>isThisMonth(t)&&(parseFloat(t.emergency)||0)>0);
   const repayPaid=(txns||[]).some(t=>isThisMonth(t)&&(parseFloat(t.repay)||0)>0);
-  // Done = savings paid this month, AND (loan repayment paid this month, if the member has an active loan)
-  const paidThisMonth = savingsPaid && (!_loanDueNow() || repayPaid);
   setMonthlyFieldsLocked(savingsPaid, emergencyPaid);
   setRepayLocked(repayPaid);
-  const banner=document.getElementById('payPendingBanner');
-  const ppbText=document.getElementById('ppbText');
-  const ppbBtn=document.getElementById('ppbPayBtn');
-  if(banner){
-    banner.style.display='flex';
-    if(paidThisMonth){
-      banner.style.background='#EFF6EC';
-      if(ppbText){ppbText.style.color='#065f46';ppbText.textContent='MONTHLY PAYMENT: DONE ✅';}
-      if(ppbBtn)ppbBtn.style.display='none';
-    } else {
-      banner.style.background='#f4b8a0';
-      if(ppbText){ppbText.style.color='#7c1f00';ppbText.textContent='MONTHLY PAYMENT: PENDING';}
-      if(ppbBtn)ppbBtn.style.display='block';
-    }
-  }
+  _showDues(txns);
 }
 
 // Format date as 05-May-2025
@@ -1275,6 +1317,7 @@ function loadMemberDashboard(member){
       const lb=Number(data.loanBalance||0);
       document.getElementById('dashLoan').textContent='₹ '+lb.toLocaleString();
       _session.loanStart=data.loanStart||'';
+      _session.loan={id:String(data.loanId||''),emi:Number(data.monthlyEMI)||0,total:Math.round(Number(data.totalEMI)||0)};
       setLoanFieldsEnabled(lb>0);
       // Last Payment — show immediately from getMemberBalance (no need to wait for statement)
       if(data.lastPayAmt>0||data.lastPayDate){

@@ -1161,6 +1161,12 @@ function _updateUnityClock(){
 setInterval(_updateUnityClock,1000); _updateUnityClock();
 
 // ── Payment pending check ─────────────────────────────────────
+// A loan is due only from its START month ('YYYY-MM' sent by the backend as loanStart)
+function _loanDueNow(){
+  if(!_session.hasActiveLoan) return false;
+  const n=new Date(), ym=n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0');
+  return !(_session.loanStart && _session.loanStart>ym);
+}
 function _checkPaymentPending(txns){
   const now=new Date(),yr=now.getFullYear(),mo=now.getMonth()+1;
   const isThisMonth=t=>{
@@ -1174,7 +1180,7 @@ function _checkPaymentPending(txns){
   const emergencyPaid=(txns||[]).some(t=>isThisMonth(t)&&(parseFloat(t.emergency)||0)>0);
   const repayPaid=(txns||[]).some(t=>isThisMonth(t)&&(parseFloat(t.repay)||0)>0);
   // Done = savings paid this month, AND (loan repayment paid this month, if the member has an active loan)
-  const paidThisMonth = savingsPaid && (!_session.hasActiveLoan || repayPaid);
+  const paidThisMonth = savingsPaid && (!_loanDueNow() || repayPaid);
   setMonthlyFieldsLocked(savingsPaid, emergencyPaid);
   setRepayLocked(repayPaid);
   const banner=document.getElementById('payPendingBanner');
@@ -1268,6 +1274,7 @@ function loadMemberDashboard(member){
       if(data.loanId)_session.activeLoanId=data.loanId;
       const lb=Number(data.loanBalance||0);
       document.getElementById('dashLoan').textContent='₹ '+lb.toLocaleString();
+      _session.loanStart=data.loanStart||'';
       setLoanFieldsEnabled(lb>0);
       // Last Payment — show immediately from getMemberBalance (no need to wait for statement)
       if(data.lastPayAmt>0||data.lastPayDate){
@@ -1289,9 +1296,11 @@ function loadMemberDashboard(member){
         // Next Due = 5th of THIS month if this month's repayment is still pending, else 5th of next month
         const nd=new Date(); nd.setDate(5);
         if(data.repayPaidThisMonth===true) nd.setMonth(nd.getMonth()+1);
+        const notStarted=!_loanDueNow();
+        if(notStarted){ const p=_session.loanStart.split('-'); nd.setFullYear(Number(p[0]),Number(p[1])-1,5); }
         const ndEl=document.getElementById('emiNextDue');
-        ndEl.textContent=nd.toLocaleDateString('en-IN',{day:'2-digit',month:'short'});
-        ndEl.style.color=(!data.repayPaidThisMonth && new Date()>nd)?'#dc2626':'';
+        ndEl.textContent=nd.toLocaleDateString('en-IN',notStarted?{day:'2-digit',month:'short',year:'numeric'}:{day:'2-digit',month:'short'});
+        ndEl.style.color=(!notStarted && !data.repayPaidThisMonth && new Date()>nd)?'#dc2626':'';
         document.getElementById('emiCard').style.display='flex';
       } else {
         document.getElementById('emiCard').style.display='none';
@@ -1376,7 +1385,7 @@ function goToPayment(p){
     pff.style.display='none';ss.style.display='block';ms.style.display='none';
     if(!activeChips.savings)toggleChip('savings');
     if(!activeChips.emergency)toggleChip('emergency');
-    if(_session.hasActiveLoan && !_session.repayDoneThisMonth && !activeChips.repay)toggleChip('repay');
+    if(_loanDueNow() && !_session.repayDoneThisMonth && !activeChips.repay)toggleChip('repay');
     // Auto-fill Loan ID for single payment
     if(_session.activeLoanId){
       const lidEl=document.getElementById('loanId');

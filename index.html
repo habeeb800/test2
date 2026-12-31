@@ -1241,8 +1241,10 @@ function _checkPaymentPending(txns){
   const savingsPaid=(txns||[]).some(t=>isThisMonth(t)&&(parseFloat(t.savings)||0)>0);
   const emergencyPaid=(txns||[]).some(t=>isThisMonth(t)&&(parseFloat(t.emergency)||0)>0);
   const repayPaid=(txns||[]).some(t=>isThisMonth(t)&&(parseFloat(t.repay)||0)>0);
-  setMonthlyFieldsLocked(savingsPaid, emergencyPaid);
-  setRepayLocked(repayPaid);
+  // Overdue members may pay again in the same month to clear earlier months
+  const ym=yr+'-'+String(mo).padStart(2,'0'), past=_calcDues(txns).list.filter(x=>x.ym<ym);
+  setMonthlyFieldsLocked(savingsPaid && !past.some(x=>x.what==='Savings'), emergencyPaid);
+  setRepayLocked(repayPaid && !past.some(x=>x.what==='Loan'));
   _showDues(txns);
 }
 
@@ -1474,9 +1476,9 @@ function rebuildMemberAmtRows(){if(!_payForOther)return;const sel=getSelectedMem
               repayPaid:(d.repayPaidThisMonth===true),
               noLoan:(d.hasActiveLoan===false)};             // lock only when backend says false
       if(m===_session.member){                               // own row: trust what the app already knows
-        if(_session.savingsDone===true) st.savingsPaid=true;
+        if(_session.savingsDone!==undefined) st.savingsPaid=_session.savingsDone;
         if(_session.emergencyDone===true) st.emergencyPaid=true;
-        if(_session.repayDoneThisMonth===true) st.repayPaid=true;
+        if(_session.repayDoneThisMonth!==undefined) st.repayPaid=_session.repayDoneThisMonth;
         if(_session.hasActiveLoan===false) st.noLoan=true;
       }
       _memberStatus[m]=st; fillRow(m,st);

@@ -1180,12 +1180,18 @@ function _monthsBetween(from,to){
   return out;
 }
 // Each payment counts for its own month first; any extra then clears the oldest short month
-function _shortMonths(months,monthly,txns,field){
+// pastOnly (loans): extra money clears earlier missed months, never a later instalment
+function _shortMonths(months,monthly,txns,field,pastOnly){
   const paidIn={};
   txns.forEach(t=>{const k=_ym(t.date);paidIn[k]=(paidIn[k]||0)+(parseFloat(t[field])||0);});
   let extra=Object.values(paidIn).reduce((a,v)=>a+v,0);
   const rows=months.map(ym=>{const used=Math.min(monthly,paidIn[ym]||0);extra-=used;return{ym,due:monthly-used};});
-  rows.forEach(x=>{const used=Math.min(x.due,extra);x.due-=used;extra-=used;});
+  if(pastOnly){
+    Object.keys(paidIn).sort().forEach(k=>{
+      let spare=paidIn[k]-(months.includes(k)?Math.min(monthly,paidIn[k]):0);
+      rows.forEach(x=>{if(x.ym<k){const used=Math.min(x.due,spare);x.due-=used;spare-=used;}});
+    });
+  } else rows.forEach(x=>{const used=Math.min(x.due,extra);x.due-=used;extra-=used;});
   return rows.filter(x=>x.due>0);
 }
 function _calcDues(txns){
@@ -1199,11 +1205,13 @@ function _calcDues(txns){
     .forEach(x=>list.push({ym:x.ym,due:x.due,what:'Savings'}));
   const L=_session.loan;
   if(L&&_loanDueNow()&&L.emi>0){
-    const start=_session.loanStart||now;   // no START month known: check this month only
+    // No START month from the script: use the first repayment made on this loan
+    const own=(txns||[]).filter(t=>L.id&&String(t.loanId).trim()===L.id&&num(t.repay)>0).map(t=>_ym(t.date)).sort();
+    const start=_session.loanStart||own[0]||now;
     let months=_monthsBetween(start,now);
     if(L.total>0)months=months.slice(0,L.total);
     const paid=(txns||[]).filter(t=>num(t.repay)>0&&(_ym(t.date)>=start||(L.id&&String(t.loanId).trim()===L.id)));
-    _shortMonths(months,L.emi,paid,'repay').forEach(x=>list.push({ym:x.ym,due:x.due,what:'Loan'}));
+    _shortMonths(months,L.emi,paid,'repay',true).forEach(x=>list.push({ym:x.ym,due:x.due,what:'Loan'}));
   }
   list.sort((a,b)=>a.ym.localeCompare(b.ym));
   return {list,total:list.reduce((a,x)=>a+x.due,0),behind:list.some(x=>x.ym<now)};
